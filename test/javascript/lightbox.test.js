@@ -8,6 +8,49 @@ describe('RedmineLightbox', () => {
     window.RedmineLightbox._reset();
   });
 
+  describe('Custom iframe slides', () => {
+    it('adds eligible links once alongside images and keeps the standalone href', () => {
+      document.body.innerHTML = `
+        <div class="attachments">
+          <a class="lightbox png" href="/attachments/download/1/photo.png">Image</a>
+          <a href="/reports/2" data-lightbox-iframe="/reports/2/embed" data-caption="Report" data-lightbox-thumbnail-label="Report">Report</a>
+          <a href="/reports/3">Unmarked report</a>
+        </div>
+        <a href="/reports/2" data-lightbox-iframe="/reports/2/embed">Duplicate report</a>
+        <a href="/reports/4" data-lightbox-iframe="https://example.test/embed">External URL</a>
+      `;
+
+      const links = window.RedmineLightbox.collectAllLinks();
+      const slides = window.RedmineLightbox.buildElements(links);
+      expect(slides).toHaveLength(2);
+      expect(slides[0].type).toBe('image');
+      const content = document.createElement('template');
+      content.innerHTML = slides[1].content;
+      expect(content.content.querySelector('iframe').getAttribute('src')).toBe('http://localhost/reports/2/embed');
+      expect(links[1].getAttribute('href')).toBe('/reports/2');
+      const panel = window.RedmineLightbox.buildThumbnailPanel(slides, links);
+      expect(panel.querySelectorAll('.rl-thumb')[1].textContent).toBe('Report');
+    });
+
+    it('accepts a close request only from the active custom iframe slide', () => {
+      document.body.innerHTML = `
+        <a href="/reports/2" data-lightbox-iframe="/reports/2/embed">Report</a>
+        <div class="gslide current"><iframe class="rl-iframe-slide"></iframe><iframe></iframe></div>
+        <div class="gslide"><iframe class="rl-iframe-slide"></iframe></div>
+      `;
+
+      window.RedmineLightbox.initializeLightbox();
+      GLightbox.mock.lastCall[0].onOpen();
+      const { close } = GLightbox.mock.results.at(-1).value;
+      const requestClose = (selector) => document.querySelector(selector).dispatchEvent(new Event('redmine-lightbox:close', { bubbles: true }));
+      requestClose('.gslide.current iframe:not(.rl-iframe-slide)');
+      requestClose('.gslide:not(.current) iframe');
+      expect(close).not.toHaveBeenCalled();
+      requestClose('.gslide.current iframe.rl-iframe-slide');
+      expect(close).toHaveBeenCalledOnce();
+    });
+  });
+
   // ── collectAllLinks ─────────────────────────────────────────────────
   describe('Dropbox previews', () => {
     it('preserves the original link and joins the gallery with a raw image URL', () => {

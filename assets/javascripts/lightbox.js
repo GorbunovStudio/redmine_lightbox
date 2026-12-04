@@ -7,6 +7,7 @@
   const PDF_EXTENSION_REGEX = /\.pdf$/i;
   const VIDEO_EXTENSION_REGEX = /\.(mp4|webm)$/i;
   const ATTACHMENT_ID_REGEX = /\/attachments\/(?:(?:download|thumbnail)\/)?(\d+)(?:\/|$)/;
+  const IFRAME_SELECTOR = 'a[href][data-lightbox-iframe]';
   const URL_PARAM = 'lightbox';
   const VIDEO_MIME_TYPES = {
     mp4: 'video/mp4',
@@ -75,6 +76,17 @@
     }
   }
 
+  function iframeSlideUrl(link) {
+    const value = link.dataset.lightboxIframe?.trim();
+    if (!value) { return null; }
+    try {
+      const url = new URL(value, document.baseURI);
+      return url.origin === window.location.origin ? url : null;
+    } catch {
+      return null;
+    }
+  }
+
   function getLightboxIdFromUrl() {
     const value = new URLSearchParams(window.location.search).get(URL_PARAM);
     if (!value || !/^\d+$/.test(value)) { return null; }
@@ -96,7 +108,7 @@
     }
   }
 
-  // Collect all lightbox links (images and PDFs) in DOM order, deduplicated
+  // Collect all lightbox links, deduplicated by href.
   function collectAllLinks() {
     const allLinks = [];
     const seenHrefs = new Set();
@@ -112,6 +124,10 @@
     // Static image selectors
     IMAGE_SELECTORS.forEach((selector) => {
       document.querySelectorAll(selector).forEach(addLink);
+    });
+
+    document.querySelectorAll(IFRAME_SELECTOR).forEach((link) => {
+      if (iframeSlideUrl(link)) { addLink(link); }
     });
 
     // Dynamic links: single pass for images, PDFs and videos
@@ -175,6 +191,16 @@
     return links.map((link) => {
       const { href } = link;
       const title = escapeHtml(extractCaption(link));
+      const iframeUrl = iframeSlideUrl(link);
+      if (iframeUrl) {
+        return {
+          content: `<iframe class="rl-iframe-slide" src="${escapeHtml(iframeUrl)}" title="${title}" style="display: block; width: 90vw; height: 90vh; border: none;"></iframe>`,
+          width: '90vw',
+          height: '90vh',
+          draggable: false,
+          title,
+        };
+      }
       if (PDF_EXTENSION_REGEX.test(href)) {
         return {
           content: `<iframe src="${pdfInlineUrl(href)}" style="width: 90vw; height: 90vh; border: none;"></iframe>`,
@@ -207,6 +233,7 @@
 
     const link = e.target.closest('a[href]');
     if (!link || link.classList.contains('icon-download')) { return; }
+    if (link.matches(IFRAME_SELECTOR) && (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey)) { return; }
 
     const index = hrefIndexMap.get(link.href);
     if (index !== undefined) {
@@ -221,6 +248,9 @@
   function setupDelegation() {
     if (delegationInstalled) { return; }
     document.addEventListener('click', handleDelegatedClick, false);
+    document.addEventListener('redmine-lightbox:close', (event) => {
+      if (isLightboxOpen && event.target.matches?.('.gslide.current iframe.rl-iframe-slide')) { lightboxInstance.close(); }
+    });
     delegationInstalled = true;
   }
 
@@ -343,7 +373,9 @@
       const { href } = link;
       const id = parseAttachmentId(href);
 
-      if (PDF_EXTENSION_REGEX.test(href)) {
+      if (iframeSlideUrl(link)) {
+        btn.textContent = link.dataset.lightboxThumbnailLabel || 'Preview';
+      } else if (PDF_EXTENSION_REGEX.test(href)) {
         btn.classList.add('rl-thumb-pdf');
         if (id !== null) {
           // Redmine generates PDF thumbnails when Ghostscript is installed.
@@ -525,7 +557,8 @@
 
   // Fallback: Observe DOM changes for dynamically loaded content
   const observer = new MutationObserver((mutations) => {
-    const hasNewLinks = mutations.some((mutation) => Array.from(mutation.addedNodes).some((node) => node.nodeType === 1 && node.querySelector && node.querySelector('a.lightbox')));
+    const hasNewLinks = mutations.some((mutation) => Array.from(mutation.addedNodes).some((node) => node.nodeType === 1 &&
+      (node.matches(IFRAME_SELECTOR) || node.querySelector(`a.lightbox, ${IFRAME_SELECTOR}`))));
     if (hasNewLinks) {
       debouncedInit();
     }
