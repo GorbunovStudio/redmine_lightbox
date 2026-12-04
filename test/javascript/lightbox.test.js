@@ -18,6 +18,7 @@ describe('RedmineLightbox', () => {
         </div>
         <a href="/reports/2" data-lightbox-iframe="/reports/2/embed">Duplicate report</a>
         <a href="/reports/4" data-lightbox-iframe="https://example.test/embed">External URL</a>
+        <a href="/reports/5" data-lightbox-iframe="blob:http://localhost/report">Blob URL</a>
       `;
 
       const links = window.RedmineLightbox.collectAllLinks();
@@ -28,26 +29,73 @@ describe('RedmineLightbox', () => {
       content.innerHTML = slides[1].content;
       expect(content.content.querySelector('iframe').getAttribute('src')).toBe('http://localhost/reports/2/embed');
       expect(links[1].getAttribute('href')).toBe('/reports/2');
-      const panel = window.RedmineLightbox.buildThumbnailPanel(slides, links);
+      const panel = window.RedmineLightbox.buildThumbnailPanel(links);
       expect(panel.querySelectorAll('.rl-thumb')[1].textContent).toBe('Report');
+    });
+
+    it('keeps ordinary, media and iframe links distinct even when their href is shared', () => {
+      document.body.innerHTML = `
+        <div class="attachments">
+          <a id="image" class="lightbox png" href="/attachments/download/1/photo.png">Image</a>
+          <a id="pdf" class="pdf" href="/attachments/download/2/report.pdf">PDF</a>
+        </div>
+        <a id="image-frame" href="/attachments/download/1/photo.png" data-lightbox-iframe="/reports/1/embed">Image frame</a>
+        <a id="pdf-frame" href="/attachments/download/2/report.pdf" data-lightbox-iframe="/reports/2/embed">PDF frame</a>
+        <a id="report" href="/reports/3" data-lightbox-iframe="/reports/3/embed">Report frame</a>
+        <a id="standalone" href="/reports/3">Standalone report</a>
+      `;
+
+      window.RedmineLightbox.initializeLightbox();
+      const { openAt } = GLightbox.mock.results.at(-1).value;
+      const click = id => document.getElementById(id).dispatchEvent(new Event('click', { bubbles: true, cancelable: true }));
+      expect(click('standalone')).toBe(true);
+      expect(openAt).not.toHaveBeenCalled();
+      for (const id of ['image', 'image-frame', 'pdf-frame', 'report', 'pdf']) {
+        expect(click(id)).toBe(false);
+      }
+      expect(openAt.mock.calls.map(([index]) => index)).toEqual([0, 1, 2, 3, 4]);
     });
 
     it('accepts a close request only from the active custom iframe slide', () => {
       document.body.innerHTML = `
         <a href="/reports/2" data-lightbox-iframe="/reports/2/embed">Report</a>
-        <div class="gslide current"><iframe class="rl-iframe-slide"></iframe><iframe></iframe></div>
-        <div class="gslide"><iframe class="rl-iframe-slide"></iframe></div>
+        <div id="active" class="gslide current"><iframe class="rl-iframe-slide"></iframe><iframe></iframe></div>
+        <div id="unrelated" class="gslide current"><iframe class="rl-iframe-slide"></iframe></div>
       `;
 
       window.RedmineLightbox.initializeLightbox();
+      const instance = GLightbox.mock.results.at(-1).value;
+      instance.getActiveSlide = () => document.getElementById('active');
       GLightbox.mock.lastCall[0].onOpen();
-      const { close } = GLightbox.mock.results.at(-1).value;
       const requestClose = (selector) => document.querySelector(selector).dispatchEvent(new Event('redmine-lightbox:close', { bubbles: true }));
-      requestClose('.gslide.current iframe:not(.rl-iframe-slide)');
-      requestClose('.gslide:not(.current) iframe');
-      expect(close).not.toHaveBeenCalled();
-      requestClose('.gslide.current iframe.rl-iframe-slide');
-      expect(close).toHaveBeenCalledOnce();
+      requestClose('#active iframe:not(.rl-iframe-slide)');
+      requestClose('#unrelated iframe');
+      expect(instance.close).not.toHaveBeenCalled();
+      requestClose('#active iframe.rl-iframe-slide');
+      expect(instance.close).toHaveBeenCalledOnce();
+    });
+
+    it('clears the stale attachment URL and shows the raw caption when selecting an unaddressable slide', () => {
+      const initialURL = window.location.href;
+      document.body.innerHTML = `
+        <div class="attachments"><a class="lightbox" href="/attachments/12/image.jpg">Image</a></div>
+        <a href="/reports/2" data-lightbox-iframe="/reports/2/embed" data-caption="Terms &amp; &lt;Conditions&gt;">Report</a>
+        <div class="glightbox-container"></div>
+      `;
+
+      try {
+        window.RedmineLightbox.initializeLightbox();
+        const instance = GLightbox.mock.results.at(-1).value;
+        GLightbox.mock.lastCall[0].onOpen();
+        expect(new URL(window.location.href).searchParams.get('lightbox')).toBe('12');
+        const [, slideChanged] = instance.on.mock.calls.find(([event]) => event === 'slide_changed');
+        slideChanged({ current: { index: 1 } });
+        expect(new URL(window.location.href).searchParams.has('lightbox')).toBe(false);
+        expect(document.querySelector('.rl-thumbs-caption-text').textContent).toBe('Terms & <Conditions>');
+        expect(document.querySelector('.rl-thumb.active').getAttribute('aria-label')).toBe('Terms & <Conditions>');
+      } finally {
+        window.history.replaceState({}, '', initialURL);
+      }
     });
   });
 
@@ -459,8 +507,7 @@ describe('RedmineLightbox', () => {
         <a id="b" href="http://localhost/attachments/2/b.png">b</a>
       `;
       const links = [document.getElementById('a'), document.getElementById('b')];
-      const elements = window.RedmineLightbox.buildElements(links);
-      const panel = window.RedmineLightbox.buildThumbnailPanel(elements, links);
+      const panel = window.RedmineLightbox.buildThumbnailPanel(links);
       expect(panel.classList.contains('rl-thumbs')).toBe(true);
       expect(panel.querySelectorAll('.rl-thumb')).toHaveLength(2);
     });
@@ -468,8 +515,7 @@ describe('RedmineLightbox', () => {
     it('uses Redmine thumbnail URL for image attachments', () => {
       document.body.innerHTML = '<a href="http://localhost/attachments/42/photo.jpg">x</a>';
       const link = document.querySelector('a');
-      const elements = window.RedmineLightbox.buildElements([link]);
-      const panel = window.RedmineLightbox.buildThumbnailPanel(elements, [link]);
+      const panel = window.RedmineLightbox.buildThumbnailPanel([link]);
       const img = panel.querySelector('.rl-thumb img');
       expect(img.src).toContain('/attachments/thumbnail/42/200');
     });
@@ -477,8 +523,7 @@ describe('RedmineLightbox', () => {
     it('uses thumbnail URL for PDF links with attachment ID', () => {
       document.body.innerHTML = '<a href="http://localhost/attachments/7/doc.pdf">x</a>';
       const link = document.querySelector('a');
-      const elements = window.RedmineLightbox.buildElements([link]);
-      const panel = window.RedmineLightbox.buildThumbnailPanel(elements, [link]);
+      const panel = window.RedmineLightbox.buildThumbnailPanel([link]);
       const btn = panel.querySelector('.rl-thumb');
       expect(btn.classList.contains('rl-thumb-pdf')).toBe(true);
       expect(btn.querySelector('img')?.src).toContain('/attachments/thumbnail/7/200');
@@ -487,8 +532,7 @@ describe('RedmineLightbox', () => {
     it('renders PDF text fallback when no attachment ID is present', () => {
       document.body.innerHTML = '<a href="http://localhost/somewhere/doc.pdf">x</a>';
       const link = document.querySelector('a');
-      const elements = window.RedmineLightbox.buildElements([link]);
-      const panel = window.RedmineLightbox.buildThumbnailPanel(elements, [link]);
+      const panel = window.RedmineLightbox.buildThumbnailPanel([link]);
       const btn = panel.querySelector('.rl-thumb');
       expect(btn.classList.contains('rl-thumb-pdf')).toBe(true);
       expect(btn.textContent).toBe('PDF');
@@ -497,8 +541,7 @@ describe('RedmineLightbox', () => {
     it('renders play icon for video links', () => {
       document.body.innerHTML = '<a href="http://localhost/attachments/1/m.mp4">x</a>';
       const link = document.querySelector('a');
-      const elements = window.RedmineLightbox.buildElements([link]);
-      const panel = window.RedmineLightbox.buildThumbnailPanel(elements, [link]);
+      const panel = window.RedmineLightbox.buildThumbnailPanel([link]);
       const btn = panel.querySelector('.rl-thumb');
       expect(btn.classList.contains('rl-thumb-video')).toBe(true);
       expect(btn.querySelector('svg')).toBeTruthy();
