@@ -7,6 +7,7 @@
   const PDF_EXTENSION_REGEX = /\.pdf$/i;
   const VIDEO_EXTENSION_REGEX = /\.(mp4|webm)$/i;
   const ATTACHMENT_ID_REGEX = /\/attachments\/(?:(?:download|thumbnail)\/)?(\d+)(?:\/|$)/;
+  const IFRAME_SELECTOR = 'a[href][data-lightbox-iframe]';
   const URL_PARAM = 'lightbox';
   const VIDEO_MIME_TYPES = {
     mp4: 'video/mp4',
@@ -42,10 +43,9 @@
 
   let lightboxInstance = null;
   let thumbPanel = null;
-  let lastElements = [];
 
-  // Map href → index for O(1) click delegation lookup
-  let hrefIndexMap = new Map();
+  // Map slide links to their indexes for click delegation.
+  let linkIndexMap = new Map();
 
   // Map attachmentId ↔ index for URL query parameter sync
   let idIndexMap = new Map();
@@ -75,6 +75,21 @@
     }
   }
 
+  function iframeSlideUrl(link) {
+    const value = link.dataset.lightboxIframe?.trim();
+    if (!value) { return null; }
+    try {
+      const url = new URL(value, document.baseURI);
+      return ['https:', 'http:'].includes(url.protocol) && url.origin === window.location.origin ? url : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function slideLinkKey(link, iframeUrl = iframeSlideUrl(link)) {
+    return iframeUrl ? JSON.stringify([link.href, iframeUrl.href]) : link.href;
+  }
+
   function getLightboxIdFromUrl() {
     const value = new URLSearchParams(window.location.search).get(URL_PARAM);
     if (!value || !/^\d+$/.test(value)) { return null; }
@@ -96,15 +111,15 @@
     }
   }
 
-  // Collect all lightbox links (images and PDFs) in DOM order, deduplicated
+  // Preserve media deduplication by href without swallowing iframe opt-ins.
   function collectAllLinks() {
     const allLinks = [];
-    const seenHrefs = new Set();
+    const seenLinks = new Set();
 
     function addLink(link) {
-      const { href } = link;
-      if (!seenHrefs.has(href)) {
-        seenHrefs.add(href);
+      const key = slideLinkKey(link);
+      if (!seenLinks.has(key)) {
+        seenLinks.add(key);
         allLinks.push(link);
       }
     }
@@ -112,6 +127,10 @@
     // Static image selectors
     IMAGE_SELECTORS.forEach((selector) => {
       document.querySelectorAll(selector).forEach(addLink);
+    });
+
+    document.querySelectorAll(IFRAME_SELECTOR).forEach((link) => {
+      if (iframeSlideUrl(link)) { addLink(link); }
     });
 
     // Dynamic links: single pass for images, PDFs and videos
@@ -175,6 +194,16 @@
     return links.map((link) => {
       const { href } = link;
       const title = escapeHtml(extractCaption(link));
+      const iframeUrl = iframeSlideUrl(link);
+      if (iframeUrl) {
+        return {
+          content: `<iframe class="rl-iframe-slide" src="${escapeHtml(iframeUrl)}" title="${title}" style="display: block; width: 90vw; height: 90vh; border: none;"></iframe>`,
+          width: '90vw',
+          height: '90vh',
+          draggable: false,
+          title,
+        };
+      }
       if (PDF_EXTENSION_REGEX.test(href)) {
         return {
           content: `<iframe src="${pdfInlineUrl(href)}" style="width: 90vw; height: 90vh; border: none;"></iframe>`,
@@ -199,7 +228,7 @@
   }
 
   // Event delegation: single click handler on document (Punkt 5)
-  // Registered once, uses hrefIndexMap for O(1) lookup.
+  // Registered once, uses linkIndexMap for O(1) lookup.
   let delegationInstalled = false;
 
   function handleDelegatedClick(e) {
@@ -207,8 +236,10 @@
 
     const link = e.target.closest('a[href]');
     if (!link || link.classList.contains('icon-download')) { return; }
+    const iframeUrl = iframeSlideUrl(link);
+    if (iframeUrl && (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey)) { return; }
 
-    const index = hrefIndexMap.get(link.href);
+    const index = linkIndexMap.get(slideLinkKey(link, iframeUrl));
     if (index !== undefined) {
       e.preventDefault();
       // Apply body class synchronously so :has-style layout rules kick in
@@ -221,26 +252,28 @@
   function setupDelegation() {
     if (delegationInstalled) { return; }
     document.addEventListener('click', handleDelegatedClick, false);
+    document.addEventListener('redmine-lightbox:close', (event) => {
+      if (isLightboxOpen && event.target === lightboxInstance.getActiveSlide()?.querySelector('iframe.rl-iframe-slide')) {
+        lightboxInstance.close();
+      }
+    });
     delegationInstalled = true;
   }
 
-  // Build href → index map from collected links (Punkt 2 + 5).
-  // Also build attachmentId ↔ index maps used for URL query sync.
+  // Preserve media's history URL when an iframe shares its attachment ID.
   function updateLinkMap(links) {
-    hrefIndexMap = new Map();
+    linkIndexMap = new Map();
     idIndexMap = new Map();
-    indexIdMap = new Map();
     links.forEach((link, index) => {
-      const { href } = link;
-      if (!hrefIndexMap.has(href)) {
-        hrefIndexMap.set(href, index);
-      }
-      const id = parseAttachmentId(href);
-      if (id !== null && !idIndexMap.has(id)) {
+      const iframeUrl = iframeSlideUrl(link);
+      linkIndexMap.set(slideLinkKey(link, iframeUrl), index);
+      const id = parseAttachmentId(link.href);
+      const previous = idIndexMap.get(id);
+      if (id !== null && (previous === undefined || (!iframeUrl && iframeSlideUrl(links[previous])))) {
         idIndexMap.set(id, index);
-        indexIdMap.set(index, id);
       }
     });
+    indexIdMap = new Map(Array.from(idIndexMap, ([id, index]) => [index, id]));
   }
 
   function handlePopState() {
@@ -294,9 +327,7 @@
   }
 
   // Build the thumbnail strip displayed below the active slide.
-  function buildThumbnailPanel(elements, links) {
-    lastElements = elements;
-
+  function buildThumbnailPanel(links) {
     const panel = document.createElement('div');
     panel.className = 'rl-thumbs';
 
@@ -331,26 +362,28 @@
     inner.className = 'rl-thumbs-inner';
     scroll.appendChild(inner);
 
-    elements.forEach((el, index) => {
-      const link = links[index];
+    links.forEach((link, index) => {
+      const title = extractCaption(link);
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'rl-thumb';
       btn.dataset.index = String(index);
-      btn.title = el.title || '';
-      btn.setAttribute('aria-label', el.title || `Slide ${index + 1}`);
+      btn.title = title;
+      btn.setAttribute('aria-label', title || `Slide ${index + 1}`);
 
       const { href } = link;
       const id = parseAttachmentId(href);
 
-      if (PDF_EXTENSION_REGEX.test(href)) {
+      if (iframeSlideUrl(link)) {
+        btn.textContent = link.dataset.lightboxThumbnailLabel || 'Preview';
+      } else if (PDF_EXTENSION_REGEX.test(href)) {
         btn.classList.add('rl-thumb-pdf');
         if (id !== null) {
           // Redmine generates PDF thumbnails when Ghostscript is installed.
           // Fall back to a plain "PDF" label if the request fails.
           const img = document.createElement('img');
           img.src = `/attachments/thumbnail/${id}/200`;
-          img.alt = el.title || '';
+          img.alt = title;
           img.loading = 'lazy';
           img.addEventListener('error', () => {
             img.remove();
@@ -366,7 +399,7 @@
       } else if (id !== null) {
         const img = document.createElement('img');
         img.src = `/attachments/thumbnail/${id}/200`;
-        img.alt = el.title || '';
+        img.alt = title;
         img.loading = 'lazy';
         btn.appendChild(img);
       }
@@ -398,13 +431,10 @@
     const buttons = thumbPanel.querySelectorAll('.rl-thumb');
     buttons.forEach((btn, i) => btn.classList.toggle('active', i === index));
 
-    const captionTextEl = thumbPanel.querySelector('.rl-thumbs-caption-text');
-    if (captionTextEl) {
-      const el = lastElements[index];
-      captionTextEl.textContent = (el && el.title) || '';
-    }
-
     const active = buttons[index];
+    const captionTextEl = thumbPanel.querySelector('.rl-thumbs-caption-text');
+    if (captionTextEl) { captionTextEl.textContent = active?.title || ''; }
+
     if (active && active.scrollIntoView) {
       active.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
     }
@@ -415,7 +445,6 @@
       thumbPanel.remove();
       thumbPanel = null;
     }
-    lastElements = [];
   }
 
   function addDropboxPreviews() {
@@ -451,7 +480,7 @@
     }
     destroyThumbnailPanel();
     if (elements.length > 1) {
-      thumbPanel = buildThumbnailPanel(elements, allLinks);
+      thumbPanel = buildThumbnailPanel(allLinks);
     }
 
     lightboxInstance = GLightbox({
@@ -469,9 +498,7 @@
           : 0;
         updateActiveThumbnail(index);
         const id = indexIdMap.get(index);
-        if (id !== undefined) {
-          updateUrlParam(id, isHistoryNavigation ? 'replace' : 'push');
-        }
+        updateUrlParam(id, isHistoryNavigation || id === undefined ? 'replace' : 'push');
         isHistoryNavigation = false;
       },
       onClose: () => {
@@ -489,10 +516,7 @@
         const current = data && data.current;
         if (!current) { return; }
         updateActiveThumbnail(current.index);
-        const id = indexIdMap.get(current.index);
-        if (id !== undefined) {
-          updateUrlParam(id, 'replace');
-        }
+        updateUrlParam(indexIdMap.get(current.index), 'replace');
       });
     }
 
@@ -525,7 +549,8 @@
 
   // Fallback: Observe DOM changes for dynamically loaded content
   const observer = new MutationObserver((mutations) => {
-    const hasNewLinks = mutations.some((mutation) => Array.from(mutation.addedNodes).some((node) => node.nodeType === 1 && node.querySelector && node.querySelector('a.lightbox')));
+    const hasNewLinks = mutations.some((mutation) => Array.from(mutation.addedNodes).some((node) => node.nodeType === 1 &&
+      (node.matches(IFRAME_SELECTOR) || node.querySelector(`a.lightbox, ${IFRAME_SELECTOR}`))));
     if (hasNewLinks) {
       debouncedInit();
     }
@@ -553,7 +578,7 @@
     buildThumbnailPanel,
     _reset() {
       lightboxInstance = null;
-      hrefIndexMap = new Map();
+      linkIndexMap = new Map();
       idIndexMap = new Map();
       indexIdMap = new Map();
       isLightboxOpen = false;

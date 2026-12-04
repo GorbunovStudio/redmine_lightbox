@@ -42,6 +42,24 @@ bundle install
 
 - Restart Redmine
 
+Iframe slides for integrations
+------------------------------
+
+On pages where Lightbox is active, trusted integrations can mark a link with `data-lightbox-iframe` to add a same-origin HTTP(S) URL to the gallery at the same size as a PDF slide. Leave `href` pointing to the regular page for browsers without Lightbox. The optional `data-caption` sets the caption and `data-lightbox-thumbnail-label` sets the thumbnail text (defaults to “Preview”).
+
+```html
+<a href="/reports/42" data-lightbox-iframe="/reports/42/embed"
+   data-caption="Monthly report" data-lightbox-thumbnail-label="Report">Monthly report</a>
+```
+
+Lightbox checks the initial URL's origin; it does not prevent redirects or navigation within the frame. The embedded endpoint must authorize access, allow same-origin framing, and isolate any untrusted content. Opening a nearby slide may preload the iframe, so the endpoint should be read-only and should not treat a request as a selection.
+
+To close the active slide from inside that frame, dispatch this event on its iframe element:
+
+```js
+window.frameElement?.dispatchEvent(new Event('redmine-lightbox:close', { bubbles: true }));
+```
+
 Contribution and usage
 ----------------------
 

@@ -38,6 +38,17 @@
   flex: 0 0 auto;
 }
 
+/* Custom iframe slides scroll inside the iframe, whose height already accounts for the thumbnail strip. */
+.glightbox-container .gslide-inline:has(.rl-iframe-slide) {
+  height: auto !important;
+  max-height: none;
+  overflow: hidden;
+}
+
+.glightbox-container .ginlined-content:has(> .rl-iframe-slide) {
+  padding: 0;
+}
+
 /* Native HTML5 video element for video attachments */
 .glightbox-container video {
   width: 100%;
